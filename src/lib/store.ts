@@ -1,7 +1,8 @@
 import { useEffect, useReducer, useState } from 'react'
 import sampleItems from '../../data/sample-items.json'
 import sampleSetups from '../../data/sample-setups.json'
-import type { EventSetup, Item } from '../types/item'
+import type { EventSetup, Item, ScheduledEvent } from '../types/item'
+import { addDaysKey, todayKey } from './dates'
 
 // All data lives in this browser for now. To move to a hosted database, replace
 // loadState and saveState, and keep the actions below the same.
@@ -9,7 +10,12 @@ import type { EventSetup, Item } from '../types/item'
 export type State = {
   items: Item[]
   setups: EventSetup[]
+  events: ScheduledEvent[]
 }
+
+export type EventPatch = Partial<
+  Pick<ScheduledEvent, 'name' | 'date' | 'guests' | 'guestsOverride' | 'setupId'>
+>
 
 export type Action =
   | { type: 'addItem'; item: Item }
@@ -19,14 +25,52 @@ export type Action =
   | { type: 'checkIn'; id: string; checkoutId: string }
   | { type: 'addSetup'; setup: EventSetup }
   | { type: 'removeSetup'; id: string }
+  | { type: 'addEvent'; event: ScheduledEvent }
+  | { type: 'updateEvent'; id: string; patch: EventPatch }
+  | { type: 'removeEvent'; id: string }
+  | { type: 'completeEvent'; id: string; deduct?: Record<string, number> }
   | { type: 'reset' }
 
 const STORAGE_KEY = 'house-inventory:v1'
+
+function seedEvents(): ScheduledEvent[] {
+  const today = todayKey()
+  return [
+    {
+      id: 'sample-dinner-soon',
+      source: 'manual',
+      name: 'Community dinner',
+      date: addDaysKey(today, 3),
+      guests: 10,
+      setupId: 'small-dinner',
+      status: 'upcoming',
+    },
+    {
+      id: 'sample-demo-night',
+      source: 'manual',
+      name: 'Demo night',
+      date: addDaysKey(today, 9),
+      guests: 30,
+      setupId: 'demo-night',
+      status: 'upcoming',
+    },
+    {
+      id: 'sample-founders-dinner',
+      source: 'manual',
+      name: 'Founders dinner',
+      date: addDaysKey(today, 21),
+      guests: 16,
+      setupId: 'small-dinner',
+      status: 'upcoming',
+    },
+  ]
+}
 
 function seedState(): State {
   return {
     items: sampleItems as Item[],
     setups: sampleSetups as EventSetup[],
+    events: seedEvents(),
   }
 }
 
@@ -34,9 +78,13 @@ function loadState(): State {
   try {
     const saved = localStorage.getItem(STORAGE_KEY)
     if (saved) {
-      const parsed = JSON.parse(saved) as State
+      const parsed = JSON.parse(saved) as Partial<State>
       if (Array.isArray(parsed.items) && Array.isArray(parsed.setups)) {
-        return parsed
+        return {
+          items: parsed.items,
+          setups: parsed.setups,
+          events: Array.isArray(parsed.events) ? parsed.events : seedEvents(),
+        }
       }
     }
   } catch {
@@ -92,6 +140,7 @@ function reducer(state: State, action: Action): State {
       return { ...state, items: [action.item, ...state.items] }
     case 'removeItem':
       return {
+        ...state,
         items: state.items.filter((item) => item.id !== action.id),
         setups: state.setups.map((setup) => ({
           ...setup,
@@ -133,7 +182,53 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         setups: state.setups.filter((setup) => setup.id !== action.id),
+        events: state.events.map((event) =>
+          event.setupId === action.id ? { ...event, setupId: null } : event,
+        ),
       }
+    case 'addEvent':
+      return { ...state, events: [...state.events, action.event] }
+    case 'updateEvent':
+      return {
+        ...state,
+        events: state.events.map((event) =>
+          event.id === action.id ? { ...event, ...action.patch } : event,
+        ),
+      }
+    case 'removeEvent':
+      return {
+        ...state,
+        events: state.events.filter((event) => event.id !== action.id),
+      }
+    case 'completeEvent': {
+      const requested = action.deduct
+      const applied: Record<string, number> = {}
+      const items = requested
+        ? state.items.map((item) => {
+            const raw = requested[item.id]
+            if (!raw || raw <= 0 || item.quantity <= 0) return item
+            const used = Math.min(item.quantity, Math.floor(raw))
+            if (used <= 0) return item
+            applied[item.id] = used
+            return { ...item, quantity: item.quantity - used }
+          })
+        : state.items
+      const actualUsed = Object.keys(applied).length > 0 ? applied : undefined
+      return {
+        ...state,
+        items,
+        events: state.events.map((event) =>
+          event.id === action.id
+            ? {
+                ...event,
+                status: 'completed',
+                completedAt: new Date().toISOString(),
+                actualUsed,
+              }
+            : event,
+        ),
+      }
+    }
     case 'reset':
       return seedState()
   }
