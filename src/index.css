@@ -125,6 +125,12 @@ input, select {
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+input:disabled, select:disabled {
+  opacity: 0.5;
+  border-style: dashed;
+  color: var(--muted);
+  cursor: not-allowed;
+}
 input[type='checkbox'] { width: 1.1rem; min-height: 1.1rem; }
 
 label {
@@ -495,6 +501,14 @@ main { flex: 1; }
 .photo-actions p { flex-basis: 100%; }
 
 /* Low stock */
+.forecast-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+.forecast-bar .segmented { margin-bottom: 0; }
 .stock-list { margin-bottom: 0.75rem; }
 .stock-line {
   display: flex;
@@ -506,8 +520,47 @@ main { flex: 1; }
   border-bottom: 1px solid var(--line);
 }
 .stock-line:last-child { border-bottom: 0; }
+.stock-meta { display: grid; gap: 0.2rem; min-width: 0; flex: 1 1 240px; }
+.stock-title { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
 
 /* Events */
+.event-list { margin-top: 0.5rem; }
+.event-item {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.65rem 0;
+  border-top: 1px solid var(--line);
+}
+.event-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+.event-assign { max-width: 320px; }
+.event-details summary { cursor: pointer; }
+.completed-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+}
+.inline-date { width: auto; }
+.inline-name { width: 12rem; }
+.qty-input { width: 5.5rem; text-align: right; }
+.deduct-control { display: flex; align-items: center; gap: 0.5rem; }
+
+.confirm-dialog {
+  width: min(460px, calc(100vw - 2rem));
+  padding: 1.15rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--ink);
+}
+.confirm-dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 .plan-form {
   display: flex;
   flex-wrap: wrap;

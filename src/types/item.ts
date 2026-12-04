@@ -48,3 +48,26 @@ export type EventSetup = {
   baseGuests: number
   lines: SetupLine[]
 }
+
+export type EventSource = 'manual' | 'luma'
+
+export type ScheduledEvent = {
+  id: string
+  source: EventSource
+  /** External event ID (e.g. from Luma) for idempotent re-sync. */
+  externalId?: string
+  externalUrl?: string
+  name: string
+  /** Local date ("YYYY-MM-DD") or ISO timestamp from an imported calendar. */
+  date: string
+  /** Manual headcount or synced RSVP count. */
+  guests: number
+  /** Manual headcount override preserved across external re-syncs. */
+  guestsOverride?: number
+  /** Nullable so imported events can wait for a setup to be assigned. */
+  setupId: string | null
+  status: 'upcoming' | 'completed'
+  completedAt?: string
+  /** Actual consumable quantities deducted when the event was closed out. */
+  actualUsed?: Record<string, number>
+}

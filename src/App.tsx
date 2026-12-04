@@ -3,7 +3,9 @@ import EventsView from './features/events/EventsView'
 import MapView from './features/homes/MapView'
 import ItemsView from './features/items/ItemsView'
 import LowStockView from './features/low-stock/LowStockView'
-import { isLow, useInventory } from './lib/store'
+import { buildConsumableForecast } from './lib/planner'
+import type { ForecastHorizon } from './lib/planner'
+import { useInventory } from './lib/store'
 
 type Tab = 'map' | 'items' | 'low' | 'events'
 
@@ -14,14 +16,39 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'events', label: 'Events' },
 ]
 
+function reminderCopy(lowNowCount: number, upcomingOnlyCount: number): string {
+  const lowPart =
+    lowNowCount > 0
+      ? `${lowNowCount} ${lowNowCount === 1 ? 'item is' : 'items are'} low now`
+      : ''
+  const upcomingPart =
+    upcomingOnlyCount > 0
+      ? `${upcomingOnlyCount} ${lowNowCount > 0 ? 'more ' : ''}${
+          upcomingOnlyCount === 1 ? "item won't" : "items won't"
+        } cover upcoming events`
+      : ''
+  const body =
+    lowPart && upcomingPart ? `${lowPart}, and ${upcomingPart}` : lowPart || upcomingPart
+  return `Reminder: ${body}. See what to buy.`
+}
+
 function App() {
   const { state, dispatch, saveFailed } = useInventory()
   const [tab, setTab] = useState<Tab>('map')
+  const [horizon, setHorizon] = useState<ForecastHorizon>('14d')
   const [selectedRoom, setSelectedRoom] = useState<string | null>(null)
   const [showAddForm, setShowAddForm] = useState(false)
   const [addToRoom, setAddToRoom] = useState<string | null>(null)
 
-  const lowCount = state.items.filter(isLow).length
+  const forecast = buildConsumableForecast(
+    state.events,
+    state.setups,
+    state.items,
+    horizon,
+  )
+  const buyCount = forecast.buyRows.length
+  const lowNowCount = forecast.buyRows.filter((row) => row.lowNow).length
+  const upcomingOnlyCount = buyCount - lowNowCount
 
   const openMap = (roomId: string) => {
     setSelectedRoom(roomId)
@@ -50,8 +77,8 @@ function App() {
               onClick={() => setTab(option.id)}
             >
               {option.label}
-              {option.id === 'low' && lowCount > 0 && (
-                <span className="nav-count">{lowCount}</span>
+              {option.id === 'low' && buyCount > 0 && (
+                <span className="nav-count">{buyCount}</span>
               )}
             </button>
           ))}
@@ -65,10 +92,9 @@ function App() {
             photos to free up space.
           </p>
         )}
-        {lowCount > 0 && tab !== 'low' && (
+        {buyCount > 0 && tab !== 'low' && (
           <button type="button" className="banner" onClick={() => setTab('low')}>
-            Reminder: {lowCount} {lowCount === 1 ? 'item is' : 'items are'} running low. See
-            what to buy.
+            {reminderCopy(lowNowCount, upcomingOnlyCount)}
           </button>
         )}
 
@@ -93,11 +119,20 @@ function App() {
             onOpenMap={openMap}
           />
         )}
-        {tab === 'low' && <LowStockView items={state.items} dispatch={dispatch} />}
+        {tab === 'low' && (
+          <LowStockView
+            forecast={forecast}
+            horizon={horizon}
+            onHorizonChange={setHorizon}
+            onOpenEvents={() => setTab('events')}
+            dispatch={dispatch}
+          />
+        )}
         {tab === 'events' && (
           <EventsView
             items={state.items}
             setups={state.setups}
+            events={state.events}
             dispatch={dispatch}
             onOpenMap={openMap}
           />

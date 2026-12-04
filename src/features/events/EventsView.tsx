@@ -1,36 +1,58 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { addDaysKey, formatEventDate, todayKey, toLocalDateKey } from '../../lib/dates'
 import { getRoom, ROOMS, roomForSpot } from '../../lib/layout'
-import { buildPlan, parseGuestCount, plural } from '../../lib/planner'
+import { buildPlan, effectiveGuests, plural } from '../../lib/planner'
 import type { Plan } from '../../lib/planner'
 import { newId } from '../../lib/store'
 import type { Action } from '../../lib/store'
-import type { EventSetup, Item, SetupLine } from '../../types/item'
+import type { EventSetup, Item, ScheduledEvent, SetupLine } from '../../types/item'
 
 type Props = {
   items: Item[]
   setups: EventSetup[]
+  events: ScheduledEvent[]
   dispatch: (action: Action) => void
   onOpenMap: (roomId: string) => void
 }
 
-export default function EventsView({ items, setups, dispatch, onOpenMap }: Props) {
-  const [request, setRequest] = useState("I'm having 8 people over")
+export default function EventsView({ items, setups, events, dispatch, onOpenMap }: Props) {
+  const [guestCount, setGuestCount] = useState('8')
   const [setupId, setSetupId] = useState(setups[0]?.id ?? '')
   const [planInput, setPlanInput] = useState<{ setupId: string; guests: number } | null>(null)
   const [error, setError] = useState('')
   const [checkedOut, setCheckedOut] = useState('')
+  const [planName, setPlanName] = useState('')
+  const [planDate, setPlanDate] = useState(() => addDaysKey(todayKey(), 7))
+  const [scheduledMsg, setScheduledMsg] = useState('')
+
+  // Mark-done confirmation dialog
+  const [finishingEvent, setFinishingEvent] = useState<ScheduledEvent | null>(null)
 
   const planSetup = setups.find((setup) => setup.id === planInput?.setupId)
   const plan: Plan | null =
     planSetup && planInput ? buildPlan(planSetup, planInput.guests, items) : null
 
+  const today = todayKey()
+  const setupsById = new Map(setups.map((setup) => [setup.id, setup]))
+
+  const upcomingEvents = events
+    .filter((event) => event.status === 'upcoming')
+    .slice()
+    .sort((a, b) => toLocalDateKey(a.date).localeCompare(toLocalDateKey(b.date)))
+
+  const completedEvents = events
+    .filter((event) => event.status === 'completed')
+    .slice()
+    .sort((a, b) => toLocalDateKey(b.date).localeCompare(toLocalDateKey(a.date)))
+
   const makePlan = (event: FormEvent) => {
     event.preventDefault()
     setCheckedOut('')
-    const guests = parseGuestCount(request)
-    if (!guests || guests > 500) {
-      setError('Say how many people are coming, like "8 people".')
+    setScheduledMsg('')
+    const guests = Number(guestCount)
+    if (!Number.isInteger(guests) || guests < 1 || guests > 500) {
+      setError('Enter a whole number of people between 1 and 500.')
       setPlanInput(null)
       return
     }
@@ -41,6 +63,25 @@ export default function EventsView({ items, setups, dispatch, onOpenMap }: Props
     }
     setError('')
     setPlanInput({ setupId, guests })
+  }
+
+  const scheduleFromPlan = () => {
+    if (!plan || !planInput || !planDate) return
+    const name = planName.trim() || plan.setupName
+    dispatch({
+      type: 'addEvent',
+      event: {
+        id: newId(),
+        source: 'manual',
+        name,
+        date: planDate,
+        guests: planInput.guests,
+        setupId: planInput.setupId,
+        status: 'upcoming',
+      },
+    })
+    setPlanName('')
+    setScheduledMsg(`Added "${name}" on ${formatEventDate(planDate)} to upcoming events.`)
   }
 
   const checkOutAll = () => {
@@ -59,16 +100,210 @@ export default function EventsView({ items, setups, dispatch, onOpenMap }: Props
   return (
     <div className="stack">
       <section className="card">
+        <h2>Upcoming events</h2>
+        <p className="muted small">
+          Scheduled events feed the consumable low-stock forecast.
+        </p>
+
+        {upcomingEvents.length === 0 ? (
+          <p className="muted">No upcoming events yet. Make a plan below to add one.</p>
+        ) : (
+          <ul className="event-list">
+            {upcomingEvents.map((scheduled) => {
+              const setup = scheduled.setupId ? setupsById.get(scheduled.setupId) : undefined
+              const guests = effectiveGuests(scheduled)
+              const eventPlan = setup ? buildPlan(setup, guests, items) : null
+              const needsRestock = eventPlan ? eventPlan.stock.some((step) => step.buy > 0) : false
+              const dateKey = toLocalDateKey(scheduled.date)
+              const dateHint =
+                dateKey === today ? 'Today' : dateKey < today ? 'Past date' : null
+
+              return (
+                <li className="event-item" key={scheduled.id}>
+                  <div className="event-head">
+                    <div>
+                      <div className="stock-title">
+                        <b>{scheduled.name}</b>
+                        {!setup ? (
+                          <span className="badge badge-low">Needs setup</span>
+                        ) : needsRestock ? (
+                          <span className="badge badge-low">Needs restock</span>
+                        ) : (
+                          <span className="badge badge-ok">Stocked</span>
+                        )}
+                        {scheduled.source === 'luma' && (
+                          <span className="tag tag-equipment">Luma</span>
+                        )}
+                      </div>
+                      <p className="muted small">
+                        {formatEventDate(scheduled.date)}
+                        {dateHint ? ` (${dateHint})` : ''} · {guests}{' '}
+                        {guests === 1 ? 'guest' : 'guests'}
+                        {setup ? ` · ${setup.name}` : ''}
+                      </p>
+                    </div>
+                    <div className="form-actions">
+                      <button type="button" onClick={() => setFinishingEvent(scheduled)}>
+                        Mark done
+                      </button>
+                      <button
+                        type="button"
+                        className="link danger"
+                        onClick={() => dispatch({ type: 'removeEvent', id: scheduled.id })}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+
+                  {!setup ? (
+                    <div className="event-assign">
+                      <label>
+                        Assign a setup to include this event in forecasts
+                        <select
+                          value=""
+                          onChange={(event) =>
+                            dispatch({
+                              type: 'updateEvent',
+                              id: scheduled.id,
+                              patch: { setupId: event.target.value || null },
+                            })
+                          }
+                        >
+                          <option value="">Choose a setup…</option>
+                          {setups.map((option) => (
+                            <option key={option.id} value={option.id}>
+                              {option.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  ) : (
+                    eventPlan && (
+                      <details className="event-details">
+                        <summary className="small muted">
+                          Consumables ({eventPlan.stock.length}) &amp; settings
+                        </summary>
+                        <div className="form-grid">
+                          <label>
+                            Setup
+                            <select
+                              value={scheduled.setupId ?? ''}
+                              onChange={(event) =>
+                                dispatch({
+                                  type: 'updateEvent',
+                                  id: scheduled.id,
+                                  patch: { setupId: event.target.value || null },
+                                })
+                              }
+                            >
+                              <option value="">Unassigned</option>
+                              {setups.map((option) => (
+                                <option key={option.id} value={option.id}>
+                                  {option.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            Expected guests
+                            <input
+                              type="number"
+                              min={1}
+                              max={500}
+                              value={guests}
+                              onChange={(event) => {
+                                const value = Math.max(1, Number(event.target.value) || 1)
+                                dispatch({
+                                  type: 'updateEvent',
+                                  id: scheduled.id,
+                                  patch:
+                                    scheduled.source === 'luma'
+                                      ? { guestsOverride: value }
+                                      : { guests: value },
+                                })
+                              }}
+                            />
+                          </label>
+                        </div>
+                        {eventPlan.stock.length > 0 ? (
+                          <ul className="plan-list">
+                            {eventPlan.stock.map((step) => (
+                              <li key={step.itemId}>
+                                <span>
+                                  <b>{step.name}</b>: need {step.need}, have {step.have} at{' '}
+                                  {step.spot}
+                                </span>
+                                {step.buy > 0 ? (
+                                  <span className="badge badge-low">
+                                    Buy {step.buy} {plural(step.buy, step.unit)}
+                                  </span>
+                                ) : (
+                                  <span className="badge badge-ok">Enough</span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="muted small">No consumables in this setup.</p>
+                        )}
+                      </details>
+                    )
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+
+        {completedEvents.length > 0 && (
+          <details className="setup">
+            <summary className="muted small">
+              Completed events ({completedEvents.length})
+            </summary>
+            <ul>
+              {completedEvents.map((done) => {
+                const usedCount = done.actualUsed
+                  ? Object.values(done.actualUsed).filter((qty) => qty > 0).length
+                  : 0
+                return (
+                  <li className="completed-row" key={done.id}>
+                    <span>
+                      {done.name} ({formatEventDate(done.date)}, {effectiveGuests(done)} guests)
+                      {usedCount > 0 ? ` · deducted ${usedCount} consumables` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="link danger"
+                      onClick={() => dispatch({ type: 'removeEvent', id: done.id })}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </details>
+        )}
+      </section>
+
+      <section className="card">
         <h2>Plan an event</h2>
         <form className="plan-form" onSubmit={makePlan}>
-          <label className="grow">
+          <label>
             How many people?
             <input
-              value={request}
-              onChange={(event) => setRequest(event.target.value)}
+              type="number"
+              min={1}
+              max={500}
+              step={1}
+              required
+              value={guestCount}
+              onChange={(event) => setGuestCount(event.target.value)}
             />
           </label>
-          <label>
+          <label className="grow">
             Setup
             <select value={setupId} onChange={(event) => setSetupId(event.target.value)}>
               {setups.map((setup) => (
@@ -124,14 +359,33 @@ export default function EventsView({ items, setups, dispatch, onOpenMap }: Props
               ))}
             </ul>
 
-            {plan.get.length > 0 && (
-              <div className="form-actions">
+            <div className="form-actions">
+              {plan.get.length > 0 && (
                 <button type="button" onClick={checkOutAll}>
                   Check these out for {plan.setupName}
                 </button>
-                <span className="muted small" role="status">{checkedOut}</span>
-              </div>
-            )}
+              )}
+              <input
+                aria-label="Event name"
+                className="inline-name"
+                value={planName}
+                onChange={(event) => setPlanName(event.target.value)}
+                placeholder={plan.setupName}
+              />
+              <input
+                type="date"
+                aria-label="Date to schedule this event"
+                className="inline-date"
+                value={planDate}
+                onChange={(event) => setPlanDate(event.target.value)}
+              />
+              <button type="button" onClick={scheduleFromPlan}>
+                Add to upcoming events
+              </button>
+              <span className="muted small" role="status">
+                {scheduledMsg || checkedOut}
+              </span>
+            </div>
           </div>
         )}
       </section>
@@ -174,7 +428,149 @@ export default function EventsView({ items, setups, dispatch, onOpenMap }: Props
           </details>
         ))}
       </section>
+
+      {finishingEvent && (
+        <FinishEventDialog
+          key={finishingEvent.id}
+          event={finishingEvent}
+          setup={
+            finishingEvent.setupId ? setupsById.get(finishingEvent.setupId) ?? null : null
+          }
+          items={items}
+          onClose={() => setFinishingEvent(null)}
+          onComplete={(id, deduct) => {
+            dispatch({ type: 'completeEvent', id, deduct })
+            setFinishingEvent(null)
+          }}
+        />
+      )}
     </div>
+  )
+}
+
+function FinishEventDialog({
+  event,
+  setup,
+  items,
+  onClose,
+  onComplete,
+}: {
+  event: ScheduledEvent
+  setup: EventSetup | null
+  items: Item[]
+  onClose: () => void
+  onComplete: (id: string, deduct?: Record<string, number>) => void
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const stockSteps = setup ? buildPlan(setup, effectiveGuests(event), items).stock : []
+  const canDeductAny = stockSteps.some((step) => step.have > 0)
+  const [amounts, setAmounts] = useState<Record<string, number>>(() => {
+    const initial: Record<string, number> = {}
+    for (const step of stockSteps) {
+      initial[step.itemId] = Math.min(step.need, step.have)
+    }
+    return initial
+  })
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    if (!dialog.open) dialog.showModal()
+    return () => {
+      if (dialog.open) dialog.close()
+    }
+  }, [])
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="confirm-dialog"
+      onCancel={(cancelEvent) => {
+        cancelEvent.preventDefault()
+        onClose()
+      }}
+    >
+      <div className="stack">
+        <div>
+          <h2>Finish {event.name}?</h2>
+          <p className="muted small">
+            {canDeductAny
+              ? 'Deduct the consumables used from inventory? Quantities are capped at what is in stock.'
+              : stockSteps.length > 0
+                ? 'All planned consumables are already at 0 in stock, so nothing will be deducted.'
+                : 'Mark this event as completed so it stops counting toward upcoming forecasts.'}
+          </p>
+        </div>
+
+        {stockSteps.length > 0 && (
+          <ul className="plan-list">
+            {stockSteps.map((step) => {
+              const empty = step.have === 0
+              return (
+                <li key={step.itemId}>
+                  <span>
+                    <b>{step.name}</b>{' '}
+                    <span className="muted small">
+                      {empty
+                        ? `(planned ${step.need})`
+                        : step.have < step.need
+                          ? `(have ${step.have} ${plural(step.have, step.unit)}, planned ${step.need})`
+                          : `(have ${step.have} ${plural(step.have, step.unit)})`}
+                    </span>
+                  </span>
+                  <div className="deduct-control">
+                    {empty && <span className="badge badge-low">0 in stock</span>}
+                    <input
+                      type="number"
+                      min={0}
+                      max={step.have}
+                      disabled={empty}
+                      title={empty ? 'Nothing in stock to deduct' : undefined}
+                      className="qty-input"
+                      aria-label={`${step.name} used`}
+                      value={amounts[step.itemId] ?? 0}
+                      onChange={(changeEvent) => {
+                        const parsed = Math.floor(Number(changeEvent.target.value) || 0)
+                        const next = Math.min(step.have, Math.max(0, parsed))
+                        setAmounts((prev) => ({ ...prev, [step.itemId]: next }))
+                      }}
+                    />
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+
+        <div className="form-actions">
+          {canDeductAny ? (
+            <>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => onComplete(event.id, amounts)}
+              >
+                Deduct &amp; mark done
+              </button>
+              <button type="button" onClick={() => onComplete(event.id)}>
+                Mark done without deducting
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="primary"
+              onClick={() => onComplete(event.id)}
+            >
+              Mark done
+            </button>
+          )}
+          <button type="button" className="link" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </dialog>
   )
 }
 
